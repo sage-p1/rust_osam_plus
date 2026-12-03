@@ -911,16 +911,27 @@ def charge(pointer: str | None) -> str:
     return "reads" if pointer in READS_ONLY_POINTERS else "reads+writes"
 
 
+# Encrypted runs of these pointers must come from the backend that writes the
+# read path back in place (``read_path_in_place=true`` on the build record):
+# the Concrete OSAM paper's Z = 4 stash bound covers that backend only. The
+# r-ary pointer (BOSAM) is not listed, so its existing encrypted logs, which
+# the BlockOSAM paper reports, stay current.
+IN_PLACE_READ_POINTERS = ("multiwrite",)
+
+
 def is_current_log(path: Path) -> bool:
     """Whether ``path`` was written by the current binary (full-length runs:
     ``algorithm`` records carry ``status=``), not an older per-step one, and,
     for encrypted runs with buffered writes, after flushes started reading a
-    dummy path (``flush_dummy_read=true`` on the build record)."""
+    dummy path (``flush_dummy_read=true`` on the build record) and, for the
+    pointers in ``IN_PLACE_READ_POINTERS``, after reads started writing their
+    path back in place (``read_path_in_place=true``)."""
     try:
         lines = path.read_text().splitlines()
     except OSError:
         return False
     crypto = False
+    in_place_required = False
     for line in lines:
         if line.startswith(("steps ", "stepindex ")):
             return False
@@ -928,6 +939,11 @@ def is_current_log(path: Path) -> bool:
             return False
         if line.startswith("config "):
             crypto = " mode=crypto " in f"{line} "
+            in_place_required = crypto and any(
+                f" pointer={pointer} " in f"{line} " for pointer in IN_PLACE_READ_POINTERS)
+        if (in_place_required and line.startswith("build ")
+                and " read_path_in_place=true" not in f"{line} "):
+            return False
         # Encrypted OSAM+/BOSAM runs with buffered writes from before flushes
         # read a random dummy path: their round trips are right but their
         # timings and wire shape are not, so rerun them.

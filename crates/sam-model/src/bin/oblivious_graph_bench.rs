@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! config impl=native mode=dry-run pointer=multiwriterary cache=false move=true block_size=4096 ... build=static prime=false dynamic_ops=0
-//! build allocations=.. reads=.. writes=.. flushes=.. nanos=.. install_nanos=.. installation_maximum_stash=.. read_evictions=.. read_evicted_writes=.. flush_batch=.. flush_dummy_read=..
+//! build allocations=.. reads=.. writes=.. flushes=.. nanos=.. install_nanos=.. installation_maximum_stash=.. read_evictions=.. read_evicted_writes=.. flush_batch=.. flush_dummy_read=.. read_path_in_place=..
 //! prime walks=.. allocations=.. reads=.. writes=.. nanos=..            (with --prime)
 //! dynamic ops=.. add_vertex=.. add_edge=.. delete_edge=.. delete_vertex=.. allocations=.. reads=.. writes=.. nanos=.. tombstones=.. maximum_stash=..   (with --dynamic-ops N)
 //! trial alg=bfs index=0 start=.. attempts=.. allocations=.. reads=.. writes=.. roundtrips=.. nanos=.. size=.. cost=none stash_peak=none
@@ -1100,7 +1100,7 @@ where
         out,
         "build allocations={} reads={} writes={} flushes={} nanos={} install_nanos={} \
          installation_maximum_stash={} read_evictions={} read_evicted_writes={} flush_batch={} \
-         flush_dummy_read={}",
+         flush_dummy_read={} read_path_in_place={}",
         build.operations.allocations,
         build.operations.reads,
         build.operations.writes,
@@ -1115,6 +1115,11 @@ where
         // `flush_multi_paths`), so they look like reads; launchers use this
         // field to rerun crypto logs written before that change.
         opt((config.crypto && build.read_evicted_writes).then_some(true)),
+        // Encrypted Path OSAM+ writes the part of a read (or dummy) path that
+        // is not on an eviction path back in place and refills only eviction
+        // paths (osam_plus `round_trip`); launchers use this field to rerun
+        // crypto logs written before that change.
+        opt(config.crypto.then_some(true)),
     )?;
     write_structures(out, "build", &build.structures, &BTreeMap::new())?;
     if let Some(prime) = &build.prime {

@@ -63,7 +63,9 @@ pub const DEFAULT_STASH_OVERFLOW_SIZE: StashSize = 40;
 /// This lets us save on round-trips and more easily delete stale versions that are immediately detected
 /// in the stash. Secondly, we introduce another function `read_multi_paths` that downloads and evicts P
 /// paths every round-trip, instead of just one, to greatly improve how often we merge old blocks.
-/// `read_multi_paths` downloads the P+1 paths (requested path and P evict paths). P is a constant
+/// `read_multi_paths` downloads the P+1 paths (requested path and P evict paths). Every round trip
+/// refills only its eviction paths; the rest of the read path is written back unchanged, minus the
+/// block that was read (see `round_trip`). P is a constant
 /// that is set upon initialization such that 1 <= P <= (N / 2) - 1. When P = 1, `read_multi_paths` and
 /// `read` behave the same. When P = (N / 2) - 1, P + 1 = N / 2 paths are read, which means the entire server.
 /// A special exception for N = 2 is that P can only be 0.
@@ -252,26 +254,56 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> PathOsamPlus<V, 
         Ok(())
     }
 
-    /// One round trip: download the paths to `positions`, drop stale
-    /// versions, take the block `identifier` out of the stash if one is
-    /// given, and evict the stash back into the same paths.
+    /// One round trip, as `ReadAndRm` followed by evictions in Figure
+    /// `alg:OSAM` of the Concrete OSAM paper, with every path downloaded and
+    /// uploaded once:
+    ///
+    /// 1. download the eviction paths `evict` and the read path `read` (the
+    ///    path of a real read, or a uniformly random path for a write or a
+    ///    flush);
+    /// 2. remove every version of `identifier`, if given, and return the
+    ///    newest one;
+    /// 3. write the buckets that lie only on the read path back unchanged,
+    ///    re-encrypted;
+    /// 4. merge stale versions among the stash and the eviction paths and
+    ///    refill the eviction paths greedily (each block to the deepest
+    ///    non-full bucket of their union on its own path).
+    ///
+    /// Only eviction paths are refilled. This is what the Z = 4 stash bound
+    /// of the Concrete OSAM paper (Appendix `app:z4`) assumes: refilling the
+    /// random read path as well would let it lengthen the eviction windows.
+    /// Which buckets are written back in place depends only on the public
+    /// paths. With no eviction path (P = 0, capacity 2) the read path itself
+    /// is refilled, so that writes can leave the stash.
     fn round_trip(
         &mut self,
-        positions: &[TreeIndex],
+        evict: &[TreeIndex],
+        read: Option<TreeIndex>,
         identifier: Option<Identifier>,
     ) -> Result<Option<V>, OsamPlusError> {
-        let buckets = path_buckets(positions, self.height);
+        let mut positions = evict.to_vec();
+        positions.extend(read);
+        let buckets = path_buckets(&positions, self.height);
+        let refilled = if evict.is_empty() {
+            buckets.clone()
+        } else {
+            path_buckets(evict, self.height)
+        };
         self.stash
             .read_from_paths::<Z, P>(&mut self.backend, &buckets)?;
-        self.stash.merge()?;
         let result = match identifier {
-            Some(identifier) => self.stash.read_from_stash(identifier)?,
+            Some(identifier) => self.stash.take_newest(identifier)?,
             None => None,
         };
-        // The read path is written back as well (as in Path ORAM), so its
-        // other blocks stay in the tree instead of accumulating in the stash.
+        let in_place: Vec<bool> = buckets
+            .iter()
+            .map(|bucket| refilled.binary_search(bucket).is_err())
+            .collect();
         self.stash
-            .write_to_paths::<Z, P>(self.height, &mut self.backend, &buckets)?;
+            .write_back_in_place(&mut self.backend, &buckets, &in_place)?;
+        self.stash.merge()?;
+        self.stash
+            .write_to_paths::<Z, P>(self.height, &mut self.backend, &refilled)?;
         self.update_stash_stats();
         self.round_trip_counter += 1;
         Ok(result)
@@ -312,9 +344,8 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> PathOsamPlus<V, 
     ) -> Result<Option<V>, OsamPlusError> {
         assert_ne!(identifier, Identifier::MAX);
         assert!(position.is_leaf(self.height));
-        let mut positions = self.evict_positions(P, ordered_evict, rng)?;
-        positions.push(position);
-        let result = self.round_trip(&positions, Some(identifier))?;
+        let evict = self.evict_positions(P, ordered_evict, rng)?;
+        let result = self.round_trip(&evict, Some(position), Some(identifier))?;
         self.read_multi_paths_counter += 1;
         Ok(result)
     }
@@ -363,7 +394,7 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> PathOsamPlus<V, 
         rng: &mut R,
     ) -> Result<(), OsamPlusError> {
         let positions = self.evict_positions(1, ordered_evict, rng)?;
-        self.round_trip(&positions, None)?;
+        self.round_trip(&positions, None, None)?;
         self.evict_counter += 1;
         Ok(())
     }
@@ -375,7 +406,7 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> PathOsamPlus<V, 
         rng: &mut R,
     ) -> Result<(), OsamPlusError> {
         let positions = self.evict_positions(P, ordered_evict, rng)?;
-        self.round_trip(&positions, None)?;
+        self.round_trip(&positions, None, None)?;
         self.evict_multi_paths_counter += 1;
         Ok(())
     }
@@ -388,9 +419,9 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> PathOsamPlus<V, 
         ordered_evict: bool,
         rng: &mut R,
     ) -> Result<(), OsamPlusError> {
-        let mut positions = self.evict_positions(P, ordered_evict, rng)?;
-        positions.push(CompleteBinaryTreeIndex::random_leaf(self.height, rng)?);
-        self.round_trip(&positions, None)?;
+        let evict = self.evict_positions(P, ordered_evict, rng)?;
+        let dummy = CompleteBinaryTreeIndex::random_leaf(self.height, rng)?;
+        self.round_trip(&evict, Some(dummy), None)?;
         self.evict_multi_paths_counter += 1;
         Ok(())
     }
@@ -566,10 +597,10 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> OsamPlus for Pat
         self.stash.write_to_stash(identifier, position, value)?;
 
         // Download a random dummy path, which makes writes look like reads,
-        // and the eviction path; write both back.
-        let mut positions = self.evict_positions(1, ordered_evict, rng)?;
-        positions.push(CompleteBinaryTreeIndex::random_leaf(self.height, rng)?);
-        self.round_trip(&positions, None)?;
+        // and the eviction path; the dummy path is written back in place.
+        let evict = self.evict_positions(1, ordered_evict, rng)?;
+        let dummy = CompleteBinaryTreeIndex::random_leaf(self.height, rng)?;
+        self.round_trip(&evict, Some(dummy), None)?;
         self.write_counter += 1;
         Ok(())
     }
@@ -584,9 +615,8 @@ impl<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount> OsamPlus for Pat
     ) -> Result<Option<V>, OsamPlusError> {
         assert_ne!(identifier, Identifier::MAX);
         assert!(position.is_leaf(self.height));
-        let mut positions = self.evict_positions(1, ordered_evict, rng)?;
-        positions.push(position);
-        let result = self.round_trip(&positions, Some(identifier))?;
+        let evict = self.evict_positions(1, ordered_evict, rng)?;
+        let result = self.round_trip(&evict, Some(position), Some(identifier))?;
         self.read_counter += 1;
         Ok(result)
     }
@@ -611,4 +641,77 @@ mod tests {
 
     // Check that the stash size stays reasonably small over the test runs.
     create_path_osam_plus_stash_size_correctness_tests!(4, 40);
+
+    /// The identifiers of the real blocks in bucket `index`.
+    fn bucket_contents<V: OsamPlusBlock, const Z: BucketSize, const P: PathCount>(
+        osam_plus: &mut PathOsamPlus<V, Z, P>,
+        index: usize,
+    ) -> Vec<Identifier> {
+        let mut slots = vec![PathOsamPlusBlock::<V>::dummy(); Z];
+        osam_plus.backend.read_bucket_to_stash(&mut slots, index, 0);
+        let mut identifiers: Vec<Identifier> = slots
+            .iter()
+            .filter(|block| !bool::from(block.ct_is_dummy()))
+            .map(|block| block.identifier)
+            .collect();
+        osam_plus.backend.write_bucket_from_stash(&mut slots, index, 0);
+        identifiers.sort_unstable();
+        identifiers
+    }
+
+    /// A read removes its block and writes the rest of its path back in
+    /// place: a block waiting above a full leaf does not move into the slot
+    /// the read frees, because the read path is not an eviction path.
+    fn read_path_written_back_in_place(encrypted: bool) {
+        // Capacity 16: height 3, leaves 8..=15. Five blocks routed to leaf 15:
+        // bulk_load puts four in bucket 15 and the fifth in its parent, 7.
+        let mut osam_plus = PathOsamPlus::<u64, 4, 1>::new(16, 40, encrypted).unwrap();
+        let blocks = (1..=5).map(|identifier| (identifier, 15, identifier * 10)).collect();
+        osam_plus.bulk_load(blocks).unwrap();
+        assert_eq!(bucket_contents(&mut osam_plus, 15), vec![1, 2, 3, 4]);
+        assert_eq!(bucket_contents(&mut osam_plus, 7), vec![5]);
+
+        // The first reverse-lexicographic eviction path is leaf 8 (buckets
+        // 8, 4, 2, 1); the read path shares only the root with it.
+        let mut rng = rand::thread_rng();
+        let value = osam_plus.read(1, 15, true, &mut rng).unwrap();
+        assert_eq!(value, Some(10));
+        assert_eq!(bucket_contents(&mut osam_plus, 15), vec![2, 3, 4]);
+        assert_eq!(bucket_contents(&mut osam_plus, 7), vec![5]);
+        assert_eq!(osam_plus.stash_occupancy(), 0);
+
+        // An eviction through leaf 15 does move block 5 down.
+        let mut later = PathOsamPlus::<u64, 4, 1>::new(16, 40, encrypted).unwrap();
+        let blocks = (1..=5).map(|identifier| (identifier, 15, identifier * 10)).collect();
+        later.bulk_load(blocks).unwrap();
+        later.read(1, 15, true, &mut rng).unwrap();
+        for _ in 0..7 {
+            later.evict(true, &mut rng).unwrap(); // leaves 12, 10, 14, 9, 13, 11, 15
+        }
+        assert_eq!(bucket_contents(&mut later, 15), vec![2, 3, 4, 5]);
+        assert_eq!(bucket_contents(&mut later, 7), Vec::<Identifier>::new());
+    }
+
+    #[test]
+    fn read_path_written_back_in_place_plaintext() {
+        read_path_written_back_in_place(false);
+    }
+
+    #[test]
+    fn read_path_written_back_in_place_encrypted() {
+        read_path_written_back_in_place(true);
+    }
+
+    /// The newest version is returned and every version is removed, also
+    /// when an older version is still in the tree on the read path.
+    #[test]
+    fn read_returns_newest_and_removes_all_versions() {
+        let mut osam_plus = PathOsamPlus::<u64, 4, 1>::new(16, 40, false).unwrap();
+        osam_plus.bulk_load(vec![(1, 15, 10)]).unwrap();
+        osam_plus.local_write(1, 15, 11).unwrap();
+        let mut rng = rand::thread_rng();
+        assert_eq!(osam_plus.read(1, 15, true, &mut rng).unwrap(), Some(11));
+        assert_eq!(bucket_contents(&mut osam_plus, 15), Vec::<Identifier>::new());
+        assert_eq!(osam_plus.stash_occupancy(), 0);
+    }
 }

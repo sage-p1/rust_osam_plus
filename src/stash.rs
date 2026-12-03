@@ -326,28 +326,50 @@ impl<V: OsamPlusBlock> ObliviousStash<V> {
         Ok(())
     }
 
-    /// Read block from stash and replace with dummy.
-    pub fn read_from_stash(&mut self, identifier: Identifier) -> Result<Option<V>, OsamPlusError> {
+    /// Remove every version of `identifier` from the stash and the downloaded
+    /// paths and return the newest one, as `ReadAndRm` does in Path OSAM+.
+    ///
+    /// Used after `read_from_paths` and before `merge`. The newest version is
+    /// the first one in the order described at [`ObliviousStash::merge`]: the
+    /// stash from right to left, then the downloads from root to leaf. Unlike
+    /// `merge`, this touches no other identifier, so the other blocks of the
+    /// read path keep their slots.
+    pub fn take_newest(&mut self, identifier: Identifier) -> Result<Option<V>, OsamPlusError> {
+        let reserve = usize::try_from(self.reserve_space)?;
+        let order: Vec<usize> = (reserve..self.blocks.len())
+            .rev()
+            .chain(0..reserve)
+            .collect();
         let mut result: V = V::default();
         let mut found: Choice = 0.into();
-
-        // Iterate over stash, updating the block with identifier `identifier` if one exists.
-        for block in &mut self.blocks {
-            let is_requested_index = block.identifier.ct_eq(&identifier);
-            found.conditional_assign(&1.into(), is_requested_index);
-
-            // Read current value of target block into `result` and replace with dummy.
-            result.conditional_assign(&block.value, is_requested_index);
-            block.conditional_set_dummy(is_requested_index);
+        for slot in order {
+            let block = &mut self.blocks[slot];
+            let matches = block.identifier.ct_eq(&identifier) & !block.ct_is_dummy();
+            result.conditional_assign(&block.value, matches & !found);
+            found |= matches;
+            block.conditional_set_dummy(matches);
         }
+        Ok(if found.into() { Some(result) } else { None })
+    }
 
-        // Return the value of the found block or None.
-        let mut output: Option<V> = None;
-        if found.into() {
-            output = Some(result);
+    /// Upload the downloaded buckets `buckets[j]` with `in_place[j]` set
+    /// unchanged (re-encrypted), from the slots `read_from_paths` put them in,
+    /// and leave dummies in those slots. Path OSAM+ writes the part of a read
+    /// path that is not on an eviction path back this way: only eviction
+    /// paths are refilled (Figure `alg:OSAM` of the Concrete OSAM paper).
+    pub fn write_back_in_place<const Z: BucketSize>(
+        &mut self,
+        backend: &mut Backend<V, Z>,
+        buckets: &[TreeIndex],
+        in_place: &[bool],
+    ) -> Result<(), OsamPlusError> {
+        assert_eq!(buckets.len(), in_place.len());
+        for (j, (&bucket, &keep)) in buckets.iter().zip(in_place).enumerate() {
+            if keep {
+                backend.write_bucket_from_stash(&mut self.blocks, usize::try_from(bucket)?, j * Z);
+            }
         }
-
-        Ok(output)
+        Ok(())
     }
 
     /// Delete stale versions of blocks with multiple entries.

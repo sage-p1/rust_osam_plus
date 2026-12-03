@@ -47,8 +47,10 @@ Stages: `er` (ER matrix, dry run), `datasets` (SNAP datasets, dry run),
 `crypto` (OSAM+ with cryptography, 10 runs: all datasets at bs = 64;
 email-EU-core, p2p-Gnutella04 and roadNet-PA at bs = 4096), `skew`, and
 `report`. Experiment stages resume (`--skip-existing`); crypto logs written
-before OSAM+ flushes read a dummy path are not counted as complete and are
-rerun. `report` rebuilds the summaries from the logs when the logs are present
+before OSAM+ flushes read a dummy path, and OSAM+ crypto logs written before
+reads wrote their path back in place (`read_path_in_place=true` on the build
+record), are not counted as complete and are rerun. BOSAM's crypto logs are
+kept, because the BlockOSAM paper reports them. `report` rebuilds the summaries from the logs when the logs are present
 (otherwise it uses the CSVs at the repository root), copies them to the
 repository root, and writes `plots/`, `tables/dataset_table*.tex`,
 `tables/dataset_acceptance.tex`, `tables/memory_size_timings.tex`,

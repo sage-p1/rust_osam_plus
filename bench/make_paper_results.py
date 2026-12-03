@@ -19,7 +19,8 @@ Stages, in order (``--stages`` selects a subset; ``--report-only`` runs only
               10 runs per algorithm: every dataset at bs = 64, and
               email-EU-core, p2p-Gnutella04 and roadNet-PA at bs = 4096 (the
               others need 0.5-1.1 TB of memory). Logs written before flushes
-              read a dummy path are rerun automatically.
+              read a dummy path, and OSAM+ logs written before reads wrote
+              their path back in place, are rerun automatically.
 ``skew``      Degree-skew graphs and runs (``skew_experiment.py``).
 ``report``    Rebuild the summary CSVs from the logs and write the paper's
               generated files:

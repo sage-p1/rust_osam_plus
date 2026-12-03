@@ -119,9 +119,14 @@ def fit_open() -> str:
 
 
 def fit_close(width: str, height: str = "0.78\\textheight") -> str:
-    """Close fit_open(): scale to `width`, shrinking further if taller than `height`."""
+    """Close fit_open(): scale to `width`, shrinking further if taller than `height`.
+
+    The full version (\\conference=0) only ever shrinks a table; the two-column
+    conference build may also enlarge it to fill the column.
+    """
     return ("}%\n\\scalebox{\\osamfpeval{min((\\the\\dimexpr " + width + "\\relax)/(\\the\\wd\\osamfitbox),"
-            " (\\the\\dimexpr " + height + "\\relax)/(\\the\\ht\\osamfitbox + \\the\\dp\\osamfitbox))}}"
+            " (\\the\\dimexpr " + height + "\\relax)/(\\the\\ht\\osamfitbox + \\the\\dp\\osamfitbox),"
+            " (\\ifnum\\conference=0 1\\else 99\\fi))}}"
             "{\\usebox\\osamfitbox}")
 
 
@@ -754,7 +759,9 @@ def bosam_dataset_table(summary, structures, columns, full: bool) -> str:
                   "\\def\\realgraphtablewidth{\\columnwidth}", "\\fi",
                   fit_open()]
     else:
-        lines.append(fit_open())
+        # The full table is scaled only to shrink, so set it in the same
+        # footnotesize as the summary table instead of the body font.
+        lines += [fit_open(), "\\footnotesize"]
     lines += [
         "\\begin{tabular}{l | r | l | " + " | ".join("r" for _ in columns) + "}",
         "\\toprule",
@@ -800,13 +807,18 @@ def bosam_stash_table(summary) -> str:
         f"order the algorithms run on one installed graph. OSAM$^+$ never exceeds ${other}$.}}",
         "\\label{tab:dataset-stash}",
         "\\setlength{\\tabcolsep}{3.5pt}",
-        "\\resizebox{\\columnwidth}{!}{%",
+        "\\ifdefined\\osamfitbox\\else\\newsavebox\\osamfitbox\\fi",
+        "\\sbox\\osamfitbox{%",
         "\\begin{tabular}{r r | " + " ".join("r" for _ in RUN_ORDER) + "}",
         "\\toprule",
         "$\\mathit{bs}$ & $b$ & " + " & ".join(
             "Dij." if a == "dijkstra" else CAPTION[a] for a in RUN_ORDER) + " \\\\",
         "\\midrule",
-    ] + rows + ["\\bottomrule", "\\end{tabular}}", "\\end{table}", ""])
+    ] + rows + ["\\bottomrule", "\\end{tabular}}%",
+                # natural size in the one-column full version, column width otherwise
+                "\\ifnum\\conference=0 \\usebox\\osamfitbox\\else"
+                "\\resizebox{\\columnwidth}{!}{\\usebox\\osamfitbox}\\fi",
+                "\\end{table}", ""])
 
 
 def write_bosam_datasets(root: Path, summary, structures) -> list[Path]:

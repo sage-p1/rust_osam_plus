@@ -105,6 +105,26 @@ class RustLauncherTest(unittest.TestCase):
             rows = rust.write_report(root, root / "summary.csv")
         self.assertEqual({row["log"] for row in rows}, {"new.log"})
 
+    def test_osam_plus_crypto_logs_from_before_in_place_reads_are_rerun(self) -> None:
+        def crypto_log(pointer: str, in_place: bool) -> str:
+            lines = log_lines(pointer=pointer)
+            lines[0] = lines[0].replace("mode=dry-run", "mode=crypto")
+            lines[1] = ("build allocations=1 reads=1 writes=1 flushes=0 nanos=5 install_nanos=none "
+                        "installation_maximum_stash=none read_evictions=2 read_evicted_writes=true "
+                        "flush_batch=2 flush_dummy_read=true"
+                        + (" read_path_in_place=true" if in_place else ""))
+            return "\n".join(lines) + "\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, pointer, in_place in (("old-osam-plus.log", "multiwrite", False),
+                                            ("new-osam-plus.log", "multiwrite", True),
+                                            ("old-bosam.log", "balancedrary", False)):
+                (root / name).write_text(crypto_log(pointer, in_place))
+            # OSAM+ logs from the joint-refill backend are rerun; BOSAM's stay.
+            self.assertFalse(rust.is_current_log(root / "old-osam-plus.log"))
+            self.assertTrue(rust.is_current_log(root / "new-osam-plus.log"))
+            self.assertTrue(rust.is_current_log(root / "old-bosam.log"))
+
     def test_rary_and_osam_plus_are_charged_reads_only(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "job.log"
