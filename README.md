@@ -103,6 +103,36 @@ There are some miscellaneous functions that:
 * compute the variance and standard deviation on stash occupancy (number of real blocks in the stash).
 * prints information of blocks in the server or in the stash (encrypted blocks are decrypted, displayed, and re-encrypted).
 
+Bucket-Size-Four Stash Certificate
+----------------------------------
+
+The paper proves an exponential Path OSAM+ stash bound for bucket size `Z = 4`.
+The finite certificate used to close that proof is in `stash-z4-checks/`:
+
+- `certificate.json` contains the 64-coordinate closure vector and public
+  parameters used by the proof.
+- `cert_verify.py` is the authoritative, independent verifier. It uses only
+  the Python standard library, parses certificate values as rational numbers,
+  and applies directed integer rounding on a `2^-96` grid. Its
+  compound-Poisson calculation uses exact finite sums of convolution powers.
+- `cert_gen.py` is the NumPy-based floating-point generator used to find a
+  candidate closure vector. Its diagnostics are not trusted by the verifier.
+- `stash-z4-checks/README.md` gives additional implementation details.
+
+Run the independent verification from the repository root with:
+
+```sh
+python3 stash-z4-checks/cert_verify.py stash-z4-checks/certificate.json
+```
+
+A successful run prints `certificate valid`, the certified margins for
+conditions (C1)--(C3), and the maximum certified moment. The generator is
+optional and requires NumPy; the verifier does not.
+
+The certificate applies to the reverse-lexicographic eviction schedule under
+the hypotheses stated in the paper. It is a proof check, not a replacement for
+the implementation's stash tests or experimental stash measurements.
+
 License
 -------
 
